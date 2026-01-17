@@ -1,6 +1,12 @@
 # Pychess Analysis
 
 A web-based chess analysis application that integrates with Stockfish engine and Lichess API for move analysis and game exploration. 
+Features:
+- Customizable Engine Analysis
+- Human Win % For Each Position (requires using the Lichess Player DB as opening book)
+- Auto-import games from Chess.com and Lichess
+- Chess.com-style Game Review
+- Depth-40 analysis of opening positions via Lichess API
 
 Project is a WIP. Known issues with switching between game review and opening book exploration. Refreshing the page fixes most issues.
 
