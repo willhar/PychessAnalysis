@@ -4,6 +4,8 @@ import chess.pgn
 import chess.engine
 import io
 import json
+import shutil
+import glob
 from dotenv import load_dotenv
 import os
 
@@ -11,61 +13,48 @@ load_dotenv()
 
 app = Flask(__name__, static_folder='static')
 
-# UPDATE THIS PATH TO YOUR OWN STOCKFISH ENGINE PATH
-ENGINE_PATH = r"C:\Users\willh\Documents\stockfish-windows-x86-64-avx2\stockfish\stockfish-windows-x86-64-avx2.exe"
-CACHE_DIR = "cache"
+# Engine resolution order:
+#   1. STOCKFISH_PATH environment variable
+#   2. `stockfish` on PATH
+#   3. any executable named stockfish* inside the project's engine/ directory
+PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
+
+def find_engine():
+    env_path = os.getenv('STOCKFISH_PATH', '')
+    if env_path and os.path.isfile(env_path) and os.access(env_path, os.X_OK):
+        return env_path
+    on_path = shutil.which('stockfish')
+    if on_path:
+        return on_path
+    for pattern in ('engine/stockfish*', 'engine/*/stockfish*'):
+        for candidate in sorted(glob.glob(os.path.join(PROJECT_DIR, pattern))):
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return candidate
+    return None
+
+ENGINE_PATH = find_engine()
+ENGINE_ERROR = (
+    "Stockfish engine not found. Set the STOCKFISH_PATH environment variable, "
+    "put 'stockfish' on your PATH, or drop the engine binary into the project's "
+    "engine/ directory."
+) if ENGINE_PATH is None else None
+
+CACHE_DIR = os.path.join(PROJECT_DIR, "cache")
 LICHESS_TOKEN = os.getenv('LICHESS_API_TOKEN', '')
 
-import os
 import hashlib
 
 if not os.path.exists(CACHE_DIR):
     os.makedirs(CACHE_DIR)
 
-def fetch_games(username, time_control=None, months=12):
-    username = username.lower()
-    headers = {'User-Agent': 'OpeningBookApp/1.0'}
-    base_url = f"https://api.chess.com/pub/player/{username}/games/archives"
-    
-    resp = requests.get(base_url, headers=headers)
-    if resp.status_code != 200:
-        return None
-    
-    archives = resp.json().get("archives", [])
-    games = []
-    
-    for archive_url in archives[-months:]:
-        archive_resp = requests.get(archive_url, headers=headers)
-        if archive_resp.status_code != 200:
-            continue
-        for game in archive_resp.json().get("games", []):
-            if time_control and game.get("time_class") != time_control:
-                continue
-            
-            pgn = game.get("pgn", "")
-            white = game["white"]["username"].lower()
-            black = game["black"]["username"].lower()
-            
-            if username == white:
-                color = "white"
-            elif username == black:
-                color = "black"
-            else:
-                continue
-            
-            white_result = game["white"].get("result", "")
-            if white_result == "win":
-                result = "1-0"
-            elif white_result in ["checkmated", "resigned", "timeout", "abandoned", "lose"]:
-                result = "0-1"
-            else:
-                result = "1/2-1/2"
-            
-            games.append({"pgn": pgn, "color": color, "result": result})
-    
-    return games
-
 STANDARD_START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+
+def cp_from_score(score):
+    """Score -> centipawns. python-chess returns None for mate scores,
+    so flatten mates to +/-10000 (sign = who is getting mated)."""
+    if score.is_mate():
+        return 10000 if score.mate() > 0 else -10000
+    return score.score()
 
 def build_opening_tree(games):
     tree = {}
@@ -265,6 +254,9 @@ def analyze():
     depth = int(request.args.get('depth', 18))
     
     def generate():
+        if ENGINE_PATH is None:
+            yield f"data: {json.dumps({'error': ENGINE_ERROR})}\n\n"
+            return
         engine = chess.engine.SimpleEngine.popen_uci(ENGINE_PATH)
         try:
             engine.configure({
@@ -417,6 +409,9 @@ def analyze_game():
     if not game:
         return jsonify({"error": "Invalid PGN"}), 400
     
+    if ENGINE_PATH is None:
+        return jsonify({"error": ENGINE_ERROR}), 500
+    
     game_result = game.headers.get("Result", "*")
     white_player = game.headers.get("White", "White")
     black_player = game.headers.get("Black", "Black")
@@ -433,53 +428,55 @@ def analyze_game():
     white_losses = []
     black_losses = []
     
-    for node in game.mainline():
-        move = node.move
-        san = board.san(move)
-        turn = board.turn
-        
-        info = engine.analyse(board, chess.engine.Limit(depth=depth))
-        best_move = info.get("pv", [None])[0]
-        
-        score_before = info["score"].white()
-        before_cp = score_before.score() if not score_before.is_mate() else (10000 if score_before.mate() > 0 else -10000)
-        
-        board.push(move)
-        fens.append(board.fen())
-        
-        info_after = engine.analyse(board, chess.engine.Limit(depth=depth))
-        score_after = info_after["score"].white()
-        after_cp = score_after.score() if not score_after.is_mate() else (10000 if score_after.mate() > 0 else -10000)
-        
-        if turn:
-            cp_loss = before_cp - after_cp
-            if cp_loss > 0:
-                white_losses.append(cp_loss)
-        else:
-            cp_loss = after_cp - before_cp
-            if cp_loss > 0:
-                black_losses.append(cp_loss)
-        
-        classification = "normal"
-        if best_move and move.uci() == best_move.uci():
+    try:
+        for node in game.mainline():
+            move = node.move
+            san = board.san(move)
+            turn = board.turn
+            
+            info = engine.analyse(board, chess.engine.Limit(depth=depth))
+            best_move = info.get("pv", [None])[0]
+            
+            score_before = info["score"].white()
+            before_cp = cp_from_score(score_before)
+            
+            board.push(move)
+            fens.append(board.fen())
+            
+            info_after = engine.analyse(board, chess.engine.Limit(depth=depth))
+            score_after = info_after["score"].white()
+            after_cp = cp_from_score(score_after)
+            
+            if turn:
+                cp_loss = before_cp - after_cp
+                if cp_loss > 0:
+                    white_losses.append(cp_loss)
+            else:
+                cp_loss = after_cp - before_cp
+                if cp_loss > 0:
+                    black_losses.append(cp_loss)
+            
+            # Only losses count against the side to move: a move that improves
+            # the evaluation (cp_loss <= 0) is never a mistake, no matter how
+            # large the improvement is.
+            loss = max(cp_loss, 0)
             classification = "excellent"
-        elif abs(cp_loss) < 30:
-            classification = "excellent"
-        elif abs(cp_loss) < 100:
-            classification = "inaccuracy"
-        elif abs(cp_loss) < 200:
-            classification = "mistake"
-        else:
-            classification = "blunder"
-        
-        analysis_results.append({
-            "move": san,
-            "classification": classification,
-            "cp_loss": abs(int(cp_loss)),
-            "fen": board.fen()
-        })
-    
-    engine.quit()
+            if not (best_move and move.uci() == best_move.uci()) and loss >= 30:
+                if loss < 100:
+                    classification = "inaccuracy"
+                elif loss < 200:
+                    classification = "mistake"
+                else:
+                    classification = "blunder"
+            
+            analysis_results.append({
+                "move": san,
+                "classification": classification,
+                "cp_loss": int(loss),
+                "fen": board.fen()
+            })
+    finally:
+        engine.quit()
     
     white_avg_loss = sum(white_losses) / len(white_losses) / 100 if white_losses else 0
     black_avg_loss = sum(black_losses) / len(black_losses) / 100 if black_losses else 0
@@ -525,7 +522,9 @@ def get_recent_game():
                     game_data = json.loads(line)
                     game_id = game_data.get('id', '')
                     
-                    pgn_resp = requests.get(f"https://lichess.org/game/export/{game_id}", headers=headers, timeout=10)
+                    export_headers = dict(headers)
+                    export_headers['Accept'] = 'application/x-chess-pgn'
+                    pgn_resp = requests.get(f"https://lichess.org/game/export/{game_id}.pgn", headers=export_headers, timeout=10)
                     if pgn_resp.status_code != 200:
                         return jsonify({"error": "Could not fetch PGN"}), 404
                     

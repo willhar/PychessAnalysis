@@ -104,14 +104,18 @@ function renderAll() {
             fetchAndRenderWinStats();
         }
         
-        if (appState.allLegalMoves.length === 0 && !appState.reviewActive) {
-            fetchLegalMoves(appState.currentFen);
-        }
-        
         // Always analyze if engine is on (works in all modes)
         if (appState.engineOn) {
             analyzePosition();
         }
+    }
+    
+    // Ensure legal moves are available whenever the board is interactive.
+    // This must run even when the FEN hasn't changed: exiting a game review
+    // at the same position leaves allLegalMoves empty, and without this the
+    // board would be unclickable until a page refresh.
+    if (!appState.reviewActive && appState.allLegalMoves.length === 0) {
+        fetchLegalMoves(appState.currentFen);
     }
     
     const historyDataKey = `${appState.moveHistory.length}-${appState.historyIndex}-${appState.reviewActive}`;
@@ -193,7 +197,9 @@ document.addEventListener('DOMContentLoaded', () => {
         onDrop(e, square.dataset.square);
     });
     
-    renderBoard();
+    // renderAll (not just renderBoard) so legal moves get fetched on load —
+    // otherwise the board is unclickable until some other action re-renders.
+    renderAll();
 });
 
 async function fetchLegalMoves(fen) {
@@ -210,6 +216,7 @@ async function fetchLegalMoves(fen) {
 }
 
 function onDragStart(e, sqName) {
+    if (appState.reviewActive) return;
     appState.draggedFrom = sqName;
     updateState({
         selectedSquare: sqName,
@@ -220,7 +227,7 @@ function onDragStart(e, sqName) {
 
 function onDrop(e, sqName) {
     e.preventDefault();
-    if (!appState.draggedFrom) return;
+    if (appState.reviewActive || !appState.draggedFrom) return;
     
     const move = appState.legalMoves.find(m => 
         m.uci === appState.draggedFrom + sqName || 
@@ -237,6 +244,7 @@ function onDrop(e, sqName) {
 }
 
 function onSquareClick(sqName) {
+    if (appState.reviewActive) return;
     if (appState.selectedSquare) {
         const move = appState.legalMoves.find(m => 
             m.uci === appState.selectedSquare + sqName || 
@@ -741,6 +749,14 @@ function analyzePosition() {
             appState.engineEventSource.onmessage = (event) => {
                 const data = JSON.parse(event.data);
                 
+                if (data.error) {
+                    evalText.textContent = 'engine error';
+                    linesEl.innerHTML = `<div class="line"><span class="pv">${data.error}</span></div>`;
+                    appState.engineEventSource.close();
+                    appState.engineEventSource = null;
+                    return;
+                }
+                
                 if (data.lines && data.lines.length > 0) {
                     const top = data.lines[0];
                     evalText.textContent = `${top.eval} (d${top.depth})`;
@@ -920,6 +936,7 @@ async function analyzeGame() {
 
 function goToMove(index) {
     if (!appState.analyzedGame) return;
+    if (index < -1 || index >= appState.analyzedGame.moves.length) return;
     
     appState.currentMoveIndex = index;
     

@@ -1,2 +1,6 @@
 .env
 cache/
+venv/
+engine/
+__pycache__/
+*.pyc
