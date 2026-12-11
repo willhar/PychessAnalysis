@@ -621,4 +621,8 @@ def lichess_opening_explorer():
         return jsonify({"error": str(e)}), 500
 
 if __name__ == '__main__':
-    app.run(debug=True, port=5000)
+    # Defaults keep local dev behavior (localhost + auto-reload).
+    # Set HOST=0.0.0.0 (and FLASK_DEBUG=0) to expose on the network.
+    host = os.getenv('HOST', '127.0.0.1')
+    debug = os.getenv('FLASK_DEBUG', '1') == '1'
+    app.run(host=host, port=5000, debug=debug)
