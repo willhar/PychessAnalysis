@@ -665,6 +665,10 @@ async function loadGames() {
         appState.fenToNode = {};
         document.getElementById('status').textContent = 'Using Lichess database';
         reset();
+        // Switching source doesn't change the FEN, and renderAll only refreshes
+        // the move list on FEN change — force it so the stale list is replaced.
+        appState.lastMoveListData = null;
+        renderMoveList();
         return;
     }
     
@@ -711,6 +715,12 @@ async function loadGames() {
             progressBar.style.display = 'none';
             eventSource.close();
             reset();
+            // The book finishes loading while the board usually stays on the
+            // start position, and renderAll only refreshes the move list when
+            // the FEN changes — so force a re-render. Without this the book's
+            // first moves stay hidden until the user plays a move.
+            appState.lastMoveListData = null;
+            renderMoveList();
         }
     };
     
